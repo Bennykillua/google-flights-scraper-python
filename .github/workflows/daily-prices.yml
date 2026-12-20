@@ -1,5 +1,3 @@
-mkdir -p .github/workflows
-cat > .github/workflows/daily-prices.yml <<'EOF'
 name: Daily Google Flights prices
 
 on:
@@ -29,4 +27,3 @@ jobs:
           git add prices.db
           git commit -m "Daily fares" || echo "No changes"
           git push
-EOF
