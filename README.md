@@ -1,169 +1,152 @@
-# How to Give Ollama Agents Live Web Access with Zenrows MCP
+# Google Flights Scraper in Python with Zenrows
 
-A local Ollama agent that reads live web pages, including bot-protected ones, through the Zenrows MCP server. The model runs on your machine and never contacts the target site directly.
+Google has had no public flights API since QPX Express shut down on 10 April 2018. This repo fetches public Google Flights results pages with [Zenrows Fetch](https://www.zenrows.com/products/fetch), reads the fares from the page's embedded `ds:1` data block, and checks every run for silent failures before saving anything.
 
-## Features
-- Connects the Zenrows MCP server to a local Ollama model over STDIO
-- Runs a single-pass agent that fetches and reads protected pages
-- Uses the `extract` tool with Adaptive Stealth Mode for structured JSON output
-- Tests against a Cloudflare-fronted target and a purpose-built antibot challenge page
-- Includes a control script showing what a plain HTTP request returns on the same target
-- Filters invented tool arguments before they reach the MCP server
+It's the companion code for the Zenrows article [No Google Flights API? How to Scrape Google Flights With Python](ARTICLE_LINK).
 
-## Prerequisites
-- Python 3.11 or later (ollmcp requires it)
-- Node.js (the MCP server runs through `npx`)
-- Ollama installed and running, with a tool-capable model such as `qwen3`
-- A Zenrows API key from [app.zenrows.com](https://app.zenrows.com/register)
+Last tested: 20 December 2026.
 
-Tested with the pinned versions in `requirements.txt` on Python 3.14, against `qwen3:latest`.
+## What's in this repo
 
-## Installation
+| File | What it does |
+|---|---|
+| `scrape_flight_zenrows.py` | Builds a Google Flights search URL, fetches it with Zenrows Fetch, parses the fares from `ds:1`, and prints the five cheapest |
+| `daily_prices.py` | Runs a list of routes, saves every itinerary to SQLite, logs failed runs, and prints an alert when a fare drops below your threshold |
+| `scrape_flight_batch.py` | Sends the same route list to Zenrows Batch as one job and parses the results |
+| `.github/workflows/daily-prices.yml` | Runs `daily_prices.py` every day at 06:00 UTC and commits the updated database |
+| `prices.db` | The SQLite database of collected fares |
+| `.env.example` | Template for your API key |
 
-### 1. Clone the repository
+## Requirements
 
-```bash
-git clone https://github.com/Bennykillua/ollama-agent-web-access-zenrows-mcp.git
-cd ollama-agent-web-access-zenrows-mcp
-```
+- Python 3.10 or above
+- A Zenrows API key. [Sign up](https://app.zenrows.com/register) to get one. The free plan includes 5,000 credits a month.
+- Node.js, only if you want to use the Zenrows MCP server or CLI
 
-### 2. Create a virtual environment
+## Setup
+
+Clone the repo and create a virtual environment:
 
 ```bash
+git clone https://github.com/Bennykillua/google-flights-scraper-python.git
+cd google-flights-scraper-python
 python3 -m venv .venv
-```
-
-### 3. Activate the environment
-
-```bash
 source .venv/bin/activate
-```
-
-On Windows, use `.venv\Scripts\activate`.
-
-### 4. Install dependencies
-
-```bash
 pip install -r requirements.txt
 ```
 
-### 5. Install and start Ollama
+Copy the example file and add your key:
 
 ```bash
-brew install ollama
-brew services start ollama
-ollama pull qwen3
+cp .env.example .env
 ```
-
-## Configuration
-
-Create a `.env` file in the project root:
 
 ```
 ZENROWS_API_KEY=your_api_key
 ```
 
-The key is 41 characters: one digit followed by 40 hexadecimal characters. Copy it from your [Zenrows dashboard](https://app.zenrows.com/settings/api-keys).
+Don't put spaces around the `=`.
 
-`zenrows-mcp.json` holds the MCP server configuration for the ollmcp bridge:
+## Usage
 
-```json
-{
-  "mcpServers": {
-    "zenrows": {
-      "command": "sh",
-      "args": ["-c", "set -a && . ./.env && set +a && exec npx -y @zenrows/mcp"]
-    }
-  }
-}
-```
-
-The `sh -c` command sources `.env` into the environment before starting `npx`, so the MCP server reads `ZENROWS_API_KEY` from there. The JSON holds no secret and is committed; `.env` is not, and is excluded in `.gitignore`.
-
-The `.env` path is relative, so run ollmcp from the project root. On Windows, replace the `command` and `args` with an `env` object holding the key directly, and add `zenrows-mcp.json` to `.gitignore`.
-
-## Project structure
-
-```
-.
-├── agent.py
-├── cloudflare_site.py
-├── without_zenrows.py
-├── check_cloudflare.sh
-├── zenrows-mcp.json
-├── requirements.txt
-├── .gitignore
-└── README.md
-```
-
-- `agent.py` runs the agent against the antibot challenge page
-- `cloudflare_site.py` runs the same loop against a Cloudflare-fronted Indeed search
-- `without_zenrows.py` is the control: a plain HTTP request to the antibot challenge page
-- `check_cloudflare.sh` prints the target's `server` and `date` headers
-
-## How it works
-
-The agent has four layers, and the model never touches the target site.
-
-```
-You ask a question
-  ↓
-Ollama picks a tool and its arguments
-  ↓
-Zenrows MCP fetches the page, applying proxies and rendering as needed
-  ↓
-The model reads clean content from its context and answers
-```
-
-Ollama returns tool calls but does not execute them. The script calls the MCP server, feeds the result back as a `tool` message, and asks the model again. This is a single retrieval pass, which is what the example questions need.
-
-## Running the project
-
-Check what is in front of the target:
+### Search one route
 
 ```bash
-sh check_cloudflare.sh
+python scrape_flight_zenrows.py
 ```
 
-Verify the MCP connection:
+```
+20 itineraries found
+
+Tap Air Portugal   1 stop     JFK 22:00 -> LHR 17:30  14h 30m  $608
+ITA                1 stop     JFK 21:05 -> LHR 09:40  31h 35m  $807
+American           Nonstop    JFK 18:25 -> LHR 06:20  6h 55m  $827
+American           Nonstop    JFK 10:10 -> LHR 22:10  7h 00m  $827
+American           Nonstop    JFK 21:00 -> LHR 09:15  7h 15m  $827
+```
+
+Prices are round-trip totals for one adult, in the currency set by `curr` in the search URL. To change the route or dates, edit the `build_search_url()` call at the bottom of the script.
+
+### Collect fares for several routes
 
 ```bash
-ollmcp --servers-json zenrows-mcp.json --model qwen3:latest
+python daily_prices.py
 ```
 
-Confirm `zenrows.extract` appears in the tool list, then run the agent:
+```
+JFK-LHR: 20 itineraries, cheapest $608 on Tap Air Portugal
+LAX-NRT: 6 itineraries, cheapest $697 on ZIPAIR Tokyo
+ORD-CDG: 7 itineraries, cheapest $801 on Icelandair
+```
+
+Edit `ROUTES` to set your routes and `alert_below` thresholds. The script searches trips leaving 30 days from today, for 7 days. Change `DAYS_AHEAD` and `TRIP_LENGTH` to adjust.
+
+The database has two tables:
+
+- `fares`: every itinerary from every successful run
+- `runs`: one row per route per run, with its status (`ok`, `unsupported_redirect`, `consent_page`, `no_data_block`, `empty_result` or `fetch_error`) and itinerary count
+
+### Use Batch for a longer route list
 
 ```bash
-python agent.py
+python scrape_flight_batch.py
 ```
 
-The Cloudflare-fronted target:
+```
+Submitted job JOB_ID with 3 routes
+Job completed
+LAX-NRT: 6 itineraries, cheapest $734
+ORD-CDG: 8 itineraries, cheapest $706
+JFK-LHR: 20 itineraries, cheapest $608
+```
+
+Results come back in no fixed order. Each task carries its route as `external_id`.
+
+## Run it daily with GitHub Actions
+
+1. Fork or push this repo to your GitHub account.
+2. Add your key under **Settings → Secrets and variables → Actions** as a repository secret named `ZENROWS_API_KEY`.
+3. Under **Settings → Actions → General → Workflow permissions**, choose **Read and write permissions**, so the workflow can commit `prices.db`.
+4. Test it from the **Actions** tab with **Run workflow**, or:
 
 ```bash
-python cloudflare_site.py
+gh workflow run daily-prices.yml
+gh run watch
 ```
 
-The control, for comparison:
+## Use it from an AI agent
+
+Load your key, then add the Zenrows MCP server to Claude Code:
 
 ```bash
-python without_zenrows.py
+export ZENROWS_API_KEY=$(python -c "from dotenv import dotenv_values; print(dotenv_values('.env')['ZENROWS_API_KEY'])")
+claude mcp add zenrows -e ZENROWS_API_KEY=$ZENROWS_API_KEY -- npx -y @zenrows/mcp
 ```
 
-## Output
+In your prompt, ask the agent to use the Zenrows MCP fetch tool, not the scripts in this folder.
 
-`agent.py` and `cloudflare_site.py` print the tool call, the first 300 characters of the tool result, and the model's answer. The result is structured JSON with an `ok` flag, the extraction mode, a `fellBackToAutoparse` flag, and a `data` object holding the parsed fields.
+## Troubleshooting
 
-`without_zenrows.py` prints a status code and response length. On the tested target it returned 403 and a challenge page rather than content.
+| Status or error | What it means | What to do |
+|---|---|---|
+| `empty_result` | The page loaded but no fares were parsed | Save the HTML and search it for `ds:1`. If the block is there, the parser needs updating |
+| `no_data_block` | The page had no `ds:1` block | Wait a few seconds and run it again |
+| `unsupported_redirect` | Google redirected the search to `/travel/flights/unsupported` | Check the search URL in a browser |
+| `consent_page` | Google showed its consent page | Set `proxy_country` to match `gl` and `curr`, for example `us` with `USD` |
+| `AUTH002 Invalid API key` (MCP) | The key reached the MCP server empty | Activate `.venv`, check `echo $ZENROWS_API_KEY`, then remove and re-add the server |
 
-## Technologies
-- Python
-- Ollama
-- Zenrows
-- Model Context Protocol
-- ollmcp
+The positions `parse_flights()` reads from `ds:1` come from inspecting the page on 20 December 2026. Google doesn't document them, so they can change.
+
+## Legal
+
+This code only fetches public search results pages. It doesn't book, log in or collect personal data. Read [Google's Terms of Service](https://policies.google.com/terms) before you run it. This isn't legal advice.
+
+## License
+
+See [LICENSE](LICENSE).
 
 ## Related article
 
 This repository accompanies the Zenrows article:
 
-[How to Give Ollama Agents Live Web Access with Zenrows MCP](https://www.zenrows.com/blog/how-to-give-ollama-agents-live-web-access-with-zenrows-mcp)
+[No Google Flights API? How to Scrape Google Flights With Python](https://www.zenrows.com/blog/no-google-flights-api-how-to-scrape-google-flights-with-python)
